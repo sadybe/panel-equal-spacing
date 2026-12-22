@@ -1,22 +1,59 @@
 # Panel Equal Spacing
 
-A GNOME Shell extension that equalizes the horizontal spacing between the indicators on the right side of the top bar.
+A GNOME Shell extension that equalizes the horizontal spacing between the indicators on the right side of the top bar and lets you reorder them with the mouse.
 
-## What it does
+## Features
 
-It gives every indicator in the right side of the GNOME Shell panel a configurable center-to-center spacing, including indicators added after the extension is enabled and indicators nested inside status indicator boxes. The spacing can be changed live from the extension's preferences.
+- **Equal spacing:** gives every indicator in the right side of the GNOME Shell panel a configurable center-to-center spacing, including indicators added later and indicators nested inside status indicator boxes.
+- **Drag to reorder:** press and hold the left mouse button on an indicator in the top bar and drag it horizontally to move it to another position.
+- **Click still works:** a plain click without dragging opens the indicator menu as usual.
+- **Cancel with Escape:** press `Escape` while dragging to return the indicator to its original position.
+- **Persistent order:** the position of every indicator is stored with a stable key and restored after logging out, restarting GNOME Shell, or closing and reopening the application that owns the indicator.
+- **New indicators at the left end:** an indicator that is seen for the first time is added at the left end of the row and remembered from then on. New indicators do not get treated as new again on later sessions.
+- **Quick Settings icons:** the order of the status icons inside the Quick Settings area (night light, network, volume, power, and similar indicators) can also be reordered and is saved.
+- **Live spacing:** the spacing can be changed live from the extension preferences.
 
-Indicators on the right side of the top bar can be reordered by dragging them with the left mouse button. A plain click still opens the indicator menu, pressing Escape cancels a drag, and the saved order is restored after logging back in. New indicators are added at the left end of the row. The order of the Quick Settings status icons is saved too. Saved orders are stored in the `indicator-order` and `nested-indicator-order` GSettings keys.
+### Defaults and compatibility
 
 - Default spacing: **48 px** (center-to-center)
 - Configurable range: **16–160 px**
 - Supported GNOME Shell version: **51**
 
+## Using the extension
+
+### Reordering indicators with the mouse
+
+1. Press and hold the left mouse button on an indicator on the right side of the top bar.
+2. Move the mouse left or right while holding the button. A translucent copy of the indicator follows the pointer and the indicator moves in the row.
+3. Release the mouse button to drop it into its new position. The new order is saved immediately.
+4. To cancel a drag, press `Escape` before releasing the mouse button.
+
+A normal click without moving opens the indicator menu or activates the indicator normally.
+
+### Changing the spacing
+
+Open the extension preferences:
+
+```bash
+gnome-extensions prefs panel-equal-spacing@sadybe.github.io
+```
+
+Change **Icon Spacing** in the **Top Bar Spacing** section. The new spacing is applied immediately.
+
+### Saved order
+
+The extension stores two settings in GSettings:
+
+- `indicator-order` — the order of the top-level indicators on the right side of the top bar.
+- `nested-indicator-order` — the order of the status icons inside grouped boxes such as the Quick Settings status area.
+
+Each indicator has a stable identifier (for example the panel role, style class, or AppIndicator application id) so its position follows the icon across sessions even when temporary identifiers such as D-Bus names change. Positions of icons that are temporarily closed are preserved and restored when the icon comes back.
+
 ## Installation
 
 ### From extensions.gnome.org
 
-Once the extension is available on [extensions.gnome.org](https://extensions.gnome.org/), you can install it with one click from its page.
+The extension is submitted to [extensions.gnome.org](https://extensions.gnome.org/extension/12480/panel-equal-spacing/). Once it has passed review, it can be installed with one click from its page.
 
 ### Manual installation
 
@@ -33,7 +70,7 @@ Once the extension is available on [extensions.gnome.org](https://extensions.gno
    gnome-extensions enable panel-equal-spacing@sadybe.github.io
    ```
 
-4. Open the extension preferences to adjust the spacing:
+4. Configure spacing if needed:
 
    ```bash
    gnome-extensions prefs panel-equal-spacing@sadybe.github.io
