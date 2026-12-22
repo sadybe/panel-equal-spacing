@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<schemalist>
+  <schema id="org.gnome.shell.extensions.panel-equal-spacing" path="/org/gnome/shell/extensions/panel-equal-spacing/">
+    <key name="spacing" type="i">
+      <default>48</default>
+      <range min="16" max="160"/>
+      <summary>Spacing between top bar icons</summary>
+      <description>Center-to-center distance in pixels between the indicator icons on the right side of the top bar.</description>
+    </key>
+  </schema>
+</schemalist>

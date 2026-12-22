@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Panel Equal Spacing
+ *
+ * The extension adds the "pes-equalized" style class to every button in the
+ * right box of the GNOME Shell top bar. The numeric spacing values are applied
+ * as inline styles by extension.js from the "spacing" GSettings key, so they
+ * can be changed live from the extension's preferences dialog.
+ *
+ * This stylesheet only normalizes the fixed parts: removes the per-icon
+ * padding/margin and extension-specific extra padding.
+ */
+
+#panel .panel-button.pes-equalized {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+}
+
+/* Remove the built-in per-icon padding/margin (default: padding 0 6px, margin 0 4px). */
+#panel .panel-button.pes-equalized .system-status-icon {
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+}
+
+/* Weather Panel: its stylesheet adds 14px left/right padding and extra icon padding. */
+#panel .panel-button.weatherpanel-button.pes-equalized {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+    spacing: 4px !important;
+}
+
+#panel .panel-button.weatherpanel-button.pes-equalized .weatherpanel-icon {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+}

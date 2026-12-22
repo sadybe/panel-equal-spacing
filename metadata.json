@@ -1,0 +1,10 @@
+{
+  "uuid": "panel-equal-spacing@sadybe.github.io",
+  "name": "Panel Equal Spacing",
+  "description": "Equalizes the horizontal spacing between the indicators on the right side of the GNOME Shell top bar.\n\nAdds a configurable center-to-center spacing for top bar indicators, including indicators added later or nested in status indicator boxes.",
+  "settings-schema": "org.gnome.shell.extensions.panel-equal-spacing",
+  "shell-version": [
+    "51"
+  ],
+  "url": "https://github.com/sadybe/panel-equal-spacing"
+}
