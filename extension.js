@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
@@ -60,6 +61,7 @@ export default class PanelEqualSpacingExtension extends Extension {
         this._padding = 0;
         this._reordering = false;
         this._applyingOrder = false;
+        this._orderRefreshId = 0;
         this._press = null;
         this._drag = null;
 
@@ -78,10 +80,14 @@ export default class PanelEqualSpacingExtension extends Extension {
                 this._styleSubtree(child);
                 if (!this._reordering)
                     this._applyAllOrders();
+                // AppIndicator icons may not have their stable id/name yet
+                // when they are first added; re-check shortly afterwards.
+                this._scheduleOrderRefresh(1200);
             });
         }
 
         this._applySpacing();
+        this._scheduleOrderRefresh(1500);
 
         this._settingsChangedId = this._settings.connect('changed::spacing', () => {
             this._applySpacing();
@@ -131,7 +137,7 @@ export default class PanelEqualSpacingExtension extends Extension {
 
         let accessibleName = null;
         try {
-            accessibleName = indicator?.accessible_name ??
+            accessibleName = indicator?.accessible_name ||
                 getButton(indicator?.container)?.accessible_name;
         } catch {
             // ignore
@@ -291,23 +297,18 @@ export default class PanelEqualSpacingExtension extends Extension {
 
     _computeOrder(entries, saved) {
         const rank = new Map(saved.map((key, index) => [key, index]));
-        const sorted = [...entries].sort((a, b) => {
-            const rankA = a.key && rank.has(a.key) ? rank.get(a.key) : Number.POSITIVE_INFINITY;
-            const rankB = b.key && rank.has(b.key) ? rank.get(b.key) : Number.POSITIVE_INFINITY;
-            if (rankA !== rankB)
-                return rankA - rankB;
-            return a.index - b.index;
-        });
+        const unknown = entries
+            .filter(entry => !entry.key || !rank.has(entry.key))
+            .sort((a, b) => a.index - b.index);
+        const known = entries
+            .filter(entry => entry.key && rank.has(entry.key))
+            .sort((a, b) => rank.get(a.key) - rank.get(b.key) || a.index - b.index);
 
-        const order = [...saved];
-        const known = new Set(order);
-        for (const entry of sorted) {
-            if (entry.key && !known.has(entry.key)) {
-                known.add(entry.key);
-                order.push(entry.key);
-            }
-        }
-        return {sorted, order};
+        const newKeys = unknown
+            .map(entry => entry.key)
+            .filter(key => key !== null);
+        const order = [...new Set([...newKeys, ...saved])];
+        return {sorted: [...unknown, ...known], order};
     }
 
     _reorderBox(box, sortedEntries) {
@@ -375,6 +376,16 @@ export default class PanelEqualSpacingExtension extends Extension {
         } finally {
             this._applyingOrder = false;
         }
+    }
+
+    _scheduleOrderRefresh(delay) {
+        if (this._orderRefreshId)
+            return;
+        this._orderRefreshId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
+            this._orderRefreshId = 0;
+            this._applyAllOrders();
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _saveTopOrder() {
@@ -727,6 +738,11 @@ export default class PanelEqualSpacingExtension extends Extension {
     }
 
     disable() {
+        if (this._orderRefreshId) {
+            GLib.source_remove(this._orderRefreshId);
+            this._orderRefreshId = 0;
+        }
+
         if (this._stageCapturedId) {
             global.stage.disconnect(this._stageCapturedId);
             this._stageCapturedId = 0;
