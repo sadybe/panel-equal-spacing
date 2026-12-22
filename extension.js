@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-import Clutter from 'gi://Clutter';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const STYLE_CLASS = 'pes-equalized';
 const ICON_SIZE = 16;
 const SCHEMA_ID = 'org.gnome.shell.extensions.panel-equal-spacing';
-const DRAG_THRESHOLD = 10;
+
+const ROLE_LABELS = {
+    quickSettings: 'Quick Settings',
+    dateMenu: 'Date & Time',
+    a11y: 'Accessibility',
+    keyboard: 'Input Source',
+    dwellClick: 'Dwell Click',
+    screenRecording: 'Screen Recording',
+    screenSharing: 'Screen Sharing',
+};
 
 function hasClass(actor, className) {
     if (!actor)
@@ -46,6 +54,14 @@ function removeClass(actor) {
         actor.remove_style_class_name(STYLE_CLASS);
 }
 
+function prettify(text) {
+    return String(text)
+        .replace(/[_-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/\b\w/g, char => char.toUpperCase());
+}
+
 export default class PanelEqualSpacingExtension extends Extension {
     enable() {
         this._settings = this.getSettings(SCHEMA_ID);
@@ -54,8 +70,6 @@ export default class PanelEqualSpacingExtension extends Extension {
         this._buttonStyle = '';
         this._innerSpacing = 0;
         this._padding = 0;
-        this._press = null;
-        this._drag = null;
         this._reordering = false;
 
         const box = Main.panel._rightBox;
@@ -66,12 +80,21 @@ export default class PanelEqualSpacingExtension extends Extension {
                 this._styleSubtree(child);
             }
             this._applySavedOrder();
+            this._writeIndicatorList();
+
             this._childAddedId = box.connect('child-added', (_box, child) => {
                 addClass(getButton(child));
                 this._applyButton(getButton(child));
                 this._styleSubtree(child);
-                if (!this._reordering && !this._drag)
+                if (!this._reordering) {
                     this._applySavedOrder();
+                    this._writeIndicatorList();
+                }
+            });
+
+            this._childRemovedId = box.connect('child-removed', () => {
+                if (!this._reordering)
+                    this._writeIndicatorList();
             });
         }
 
@@ -81,14 +104,26 @@ export default class PanelEqualSpacingExtension extends Extension {
             this._applySpacing();
         });
 
-        this._stageCapturedId = global.stage.connect('captured-event',
-            (_actor, event) => this._onStageEvent(event));
+        this._orderChangedId = this._settings.connect('changed::indicator-order', () => {
+            if (!this._box)
+                return;
+            this._applySavedOrder();
+            this._writeIndicatorList();
+        });
     }
 
     _findRole(container) {
         for (const [role, indicator] of Object.entries(Main.panel.statusArea ?? {})) {
             if (indicator?.container === container)
                 return role;
+        }
+        return null;
+    }
+
+    _findIndicator(container) {
+        for (const indicator of Object.values(Main.panel.statusArea ?? {})) {
+            if (indicator?.container === container)
+                return indicator;
         }
         return null;
     }
@@ -111,23 +146,53 @@ export default class PanelEqualSpacingExtension extends Extension {
         return null;
     }
 
-    _findChildForSource(source) {
-        while (source && source !== this._box) {
-            if (source.get_parent?.() === this._box)
-                return source;
-            source = source.get_parent?.();
+    _getLabel(container, key) {
+        const indicator = this._findIndicator(container);
+        const button = getButton(container);
+        const accessibleName = indicator?.accessible_name || button?.accessible_name;
+        if (accessibleName)
+            return String(accessibleName);
+
+        if (key.startsWith('role:')) {
+            const role = key.slice('role:'.length);
+            return ROLE_LABELS[role] ?? prettify(role);
         }
-        return null;
+
+        if (key.startsWith('class:')) {
+            const classes = key.slice('class:'.length).split(' ');
+            if (classes.some(className => /weather/i.test(className)))
+                return 'Weather';
+            const meaningful = classes.filter(className => className !== 'panel-button');
+            return prettify(meaningful[0] ?? classes[0] ?? 'Indicator');
+        }
+
+        if (key.startsWith('name:'))
+            return prettify(key.slice('name:'.length));
+
+        return 'Indicator';
     }
 
-    _isRtl() {
-        const direction = this._box.get_text_direction?.() ??
-            Clutter.get_default_text_direction();
-        return direction === Clutter.TextDirection.RTL;
+    _writeIndicatorList() {
+        if (!this._box || !this._settings)
+            return;
+
+        const entries = [];
+        for (const child of this._box.get_children()) {
+            if (!child.visible)
+                continue;
+            const key = this._getKey(child);
+            if (!key)
+                continue;
+            entries.push({ key, label: this._getLabel(child, key) });
+        }
+
+        const serialized = JSON.stringify(entries);
+        if (this._settings.get_string('indicator-list') !== serialized)
+            this._settings.set_string('indicator-list', serialized);
     }
 
     _applySavedOrder() {
-        const saved = this._settings.get_strv('indicator-order');
+        const saved = this._settings?.get_strv('indicator-order') ?? [];
         if (!this._box || saved.length === 0)
             return;
 
@@ -150,187 +215,6 @@ export default class PanelEqualSpacingExtension extends Extension {
         } finally {
             this._reordering = false;
         }
-    }
-
-    _saveOrder() {
-        if (!this._box)
-            return;
-        const order = this._box.get_children()
-            .map(child => this._getKey(child))
-            .filter(key => key !== null);
-        this._settings.set_strv('indicator-order', order);
-    }
-
-    _onStageEvent(event) {
-        const type = event.type();
-
-        if (type === Clutter.EventType.BUTTON_PRESS) {
-            if (event.get_button() !== Clutter.BUTTON_PRIMARY || this._drag)
-                return Clutter.EVENT_PROPAGATE;
-
-            const [x, y] = event.get_coords();
-            let child = this._findChildForSource(event.get_source?.());
-            if (!child) {
-                const actor = global.stage.get_actor_at_pos(
-                    Clutter.PickMode.REACTIVE, x, y);
-                child = this._findChildForSource(actor);
-            }
-            if (!child)
-                return Clutter.EVENT_PROPAGATE;
-
-            this._press = {
-                child,
-                startX: x,
-                startY: y,
-                originalIndex: this._box.get_children().indexOf(child),
-            };
-            return Clutter.EVENT_PROPAGATE;
-        }
-
-        if (type === Clutter.EventType.MOTION) {
-            if (this._drag) {
-                this._updateDrag(event);
-                return Clutter.EVENT_STOP;
-            }
-
-            if (!this._press)
-                return Clutter.EVENT_PROPAGATE;
-
-            const [x, y] = event.get_coords();
-            if (Math.hypot(x - this._press.startX, y - this._press.startY) >= DRAG_THRESHOLD) {
-                this._startDrag(this._press);
-                this._updateDrag(event);
-                return Clutter.EVENT_STOP;
-            }
-            return Clutter.EVENT_PROPAGATE;
-        }
-
-        if (type === Clutter.EventType.BUTTON_RELEASE) {
-            if (this._drag) {
-                this._endDrag(event, true);
-                return Clutter.EVENT_STOP;
-            }
-            this._press = null;
-            return Clutter.EVENT_PROPAGATE;
-        }
-
-        if (type === Clutter.EventType.KEY_PRESS && this._drag &&
-            event.get_key_symbol() === Clutter.KEY_Escape) {
-            this._endDrag(event, false);
-            return Clutter.EVENT_STOP;
-        }
-
-        return Clutter.EVENT_PROPAGATE;
-    }
-
-    _startDrag(press) {
-        const { child, originalIndex, startX, startY } = press;
-        if (!child || child.get_parent?.() !== this._box) {
-            this._press = null;
-            return;
-        }
-
-        const menu = Main.panel.menuManager?.activeMenu;
-        if (menu)
-            menu.close({ animate: false });
-
-        const [childX, childY] = child.get_transformed_position();
-        const clone = new Clutter.Clone({ source: child });
-        clone.reactive = false;
-        Main.uiGroup.add_child(clone);
-        Main.uiGroup.set_child_above_sibling(clone, null);
-        clone.set_position(childX, childY);
-
-        this._drag = {
-            child,
-            originalIndex,
-            offsetX: startX - childX,
-            offsetY: startY - childY,
-            baseY: childY,
-            savedOpacity: child.opacity,
-            clone,
-        };
-        child.opacity = 140;
-        this._press = null;
-    }
-
-    _updateDrag(event) {
-        const drag = this._drag;
-        if (!drag)
-            return;
-
-        const [x] = event.get_coords();
-        drag.clone.set_position(x - drag.offsetX, drag.baseY);
-
-        const target = this._targetIndex(x, drag.child);
-        const current = this._box.get_children().indexOf(drag.child);
-        if (target !== current) {
-            this._reordering = true;
-            try {
-                this._box.set_child_at_index(drag.child, target);
-            } finally {
-                this._reordering = false;
-            }
-        }
-    }
-
-    _targetIndex(pointerX, source) {
-        const others = this._box.get_children().filter(child => child !== source);
-        const rtl = this._isRtl();
-
-        for (let i = 0; i < others.length; i++) {
-            const child = others[i];
-            if (!child.visible)
-                continue;
-            const [x] = child.get_transformed_position();
-            const center = x + child.width / 2;
-            const before = rtl ? center <= pointerX : center > pointerX;
-            if (before)
-                return i;
-        }
-        return others.length;
-    }
-
-    _endDrag(event, accept) {
-        const drag = this._drag;
-        if (!drag)
-            return;
-
-        let keep = accept;
-        if (keep) {
-            const [x, y] = event.get_coords();
-            const [panelX, panelY] = Main.panel.get_transformed_position();
-            keep = x >= panelX && x <= panelX + Main.panel.width &&
-                y >= panelY - 40 && y <= panelY + Main.panel.height + 40;
-        }
-
-        if (drag.child.get_parent?.() !== this._box) {
-            drag.child = null;
-        }
-
-        if (!keep && drag.child) {
-            this._reordering = true;
-            try {
-                this._box.set_child_at_index(drag.child, drag.originalIndex);
-            } catch {
-                // child already destroyed
-            } finally {
-                this._reordering = false;
-            }
-        }
-
-        drag.clone?.destroy();
-        if (drag.child) {
-            try {
-                drag.child.opacity = drag.savedOpacity;
-            } catch {
-                // child already destroyed
-            }
-        }
-
-        this._drag = null;
-        if (keep)
-            this._saveOrder();
     }
 
     _setStyle(actor, style) {
@@ -389,14 +273,10 @@ export default class PanelEqualSpacingExtension extends Extension {
     }
 
     disable() {
-        if (this._stageCapturedId) {
-            global.stage.disconnect(this._stageCapturedId);
-            this._stageCapturedId = 0;
+        if (this._orderChangedId) {
+            this._settings.disconnect(this._orderChangedId);
+            this._orderChangedId = 0;
         }
-
-        if (this._drag)
-            this._endDrag({ get_coords: () => [0, 0] }, false);
-        this._press = null;
 
         if (this._settingsChangedId) {
             this._settings.disconnect(this._settingsChangedId);
@@ -416,6 +296,10 @@ export default class PanelEqualSpacingExtension extends Extension {
             if (this._childAddedId) {
                 this._box.disconnect(this._childAddedId);
                 this._childAddedId = 0;
+            }
+            if (this._childRemovedId) {
+                this._box.disconnect(this._childRemovedId);
+                this._childRemovedId = 0;
             }
             for (const child of this._box.get_children())
                 removeClass(getButton(child));

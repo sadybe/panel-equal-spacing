@@ -6,7 +6,7 @@ A GNOME Shell extension that equalizes the horizontal spacing between the indica
 
 It gives every indicator in the right side of the GNOME Shell panel a configurable center-to-center spacing, including indicators added after the extension is enabled and indicators nested inside status indicator boxes. The spacing can be changed live from the extension's preferences.
 
-Indicators on the right side of the top bar can also be reordered by dragging them with the mouse. A plain click still opens the indicator menu, dragging with the left mouse button moves the indicator, and pressing Escape during a drag cancels it. The saved order is stored in the `indicator-order` GSettings key.
+The order of the indicators on the right side of the top bar can also be changed from the extension preferences: open the preferences window and use the up/down arrow buttons in the **Indicator Order** section. The saved order is stored in the `indicator-order` GSettings key.
 
 - Default spacing: **48 px** (center-to-center)
 - Configurable range: **16–160 px**
