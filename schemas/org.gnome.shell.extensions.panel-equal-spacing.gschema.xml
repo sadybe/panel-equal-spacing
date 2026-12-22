@@ -13,10 +13,10 @@
       <summary>Saved indicator order</summary>
       <description>Saved left-to-right order of the indicators on the right side of the top bar, identified by status area role or style class.</description>
     </key>
-    <key name="indicator-list" type="s">
-      <default>'[]'</default>
-      <summary>Current indicator list</summary>
-      <description>JSON list of the indicators currently on the right side of the top bar, written by the extension for the preferences window.</description>
+    <key name="nested-indicator-order" type="s">
+      <default>'{}'</default>
+      <summary>Saved nested indicator order</summary>
+      <description>JSON map of saved orders for indicators nested inside grouped status boxes, such as the Quick Settings status icons.</description>
     </key>
   </schema>
 </schemalist>

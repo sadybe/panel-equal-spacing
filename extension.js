@@ -1,20 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import Clutter from 'gi://Clutter';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const STYLE_CLASS = 'pes-equalized';
 const ICON_SIZE = 16;
 const SCHEMA_ID = 'org.gnome.shell.extensions.panel-equal-spacing';
-
-const ROLE_LABELS = {
-    quickSettings: 'Quick Settings',
-    dateMenu: 'Date & Time',
-    a11y: 'Accessibility',
-    keyboard: 'Input Source',
-    dwellClick: 'Dwell Click',
-    screenRecording: 'Screen Recording',
-    screenSharing: 'Screen Sharing',
-};
+const DRAG_THRESHOLD = 10;
 
 function hasClass(actor, className) {
     if (!actor)
@@ -54,12 +46,8 @@ function removeClass(actor) {
         actor.remove_style_class_name(STYLE_CLASS);
 }
 
-function prettify(text) {
-    return String(text)
-        .replace(/[_-]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .replace(/\b\w/g, char => char.toUpperCase());
+function arraysEqual(a, b) {
+    return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
 export default class PanelEqualSpacingExtension extends Extension {
@@ -71,6 +59,9 @@ export default class PanelEqualSpacingExtension extends Extension {
         this._innerSpacing = 0;
         this._padding = 0;
         this._reordering = false;
+        this._applyingOrder = false;
+        this._press = null;
+        this._drag = null;
 
         const box = Main.panel._rightBox;
         if (box) {
@@ -79,22 +70,14 @@ export default class PanelEqualSpacingExtension extends Extension {
                 addClass(getButton(child));
                 this._styleSubtree(child);
             }
-            this._applySavedOrder();
-            this._writeIndicatorList();
+            this._applyAllOrders();
 
             this._childAddedId = box.connect('child-added', (_box, child) => {
                 addClass(getButton(child));
                 this._applyButton(getButton(child));
                 this._styleSubtree(child);
-                if (!this._reordering) {
-                    this._applySavedOrder();
-                    this._writeIndicatorList();
-                }
-            });
-
-            this._childRemovedId = box.connect('child-removed', () => {
                 if (!this._reordering)
-                    this._writeIndicatorList();
+                    this._applyAllOrders();
             });
         }
 
@@ -105,19 +88,15 @@ export default class PanelEqualSpacingExtension extends Extension {
         });
 
         this._orderChangedId = this._settings.connect('changed::indicator-order', () => {
-            if (!this._box)
-                return;
-            this._applySavedOrder();
-            this._writeIndicatorList();
+            this._applyAllOrders();
         });
-    }
 
-    _findRole(container) {
-        for (const [role, indicator] of Object.entries(Main.panel.statusArea ?? {})) {
-            if (indicator?.container === container)
-                return role;
-        }
-        return null;
+        this._nestedOrderChangedId = this._settings.connect('changed::nested-indicator-order', () => {
+            this._applyAllOrders();
+        });
+
+        this._stageCapturedId = global.stage.connect('captured-event',
+            (_actor, event) => this._onStageEvent(event));
     }
 
     _findIndicator(container) {
@@ -128,10 +107,57 @@ export default class PanelEqualSpacingExtension extends Extension {
         return null;
     }
 
+    _findRole(container) {
+        for (const [role, indicator] of Object.entries(Main.panel.statusArea ?? {})) {
+            if (indicator?.container === container)
+                return role;
+        }
+        return null;
+    }
+
+    _normalizeId(value) {
+        return String(value).trim().toLowerCase().replace(/\s+/g, '-');
+    }
+
+    _getAppIndicatorKey(indicator, role) {
+        let id = null;
+        try {
+            id = indicator?._indicator?.id;
+        } catch {
+            // indicator not ready or already destroyed
+        }
+        if (id)
+            return `appicon:${this._normalizeId(id)}`;
+
+        let accessibleName = null;
+        try {
+            accessibleName = indicator?.accessible_name ??
+                getButton(indicator?.container)?.accessible_name;
+        } catch {
+            // ignore
+        }
+        if (accessibleName)
+            return `appicon:${this._normalizeId(accessibleName)}`;
+
+        const at = role.indexOf('@');
+        const path = at >= 0 ? role.slice(at + 1) : '';
+        if (path) {
+            const parts = path.split('/').filter(Boolean);
+            const last = parts[parts.length - 1];
+            if (last && last !== 'StatusNotifierItem')
+                return `appicon:${this._normalizeId(last)}`;
+        }
+        return null;
+    }
+
     _getKey(container) {
         const role = this._findRole(container);
-        if (role)
+        const indicator = this._findIndicator(container);
+        if (role) {
+            if (role.startsWith('appindicator-'))
+                return this._getAppIndicatorKey(indicator, role);
             return `role:${role}`;
+        }
 
         const styleClasses = String(container.style_class ?? '')
             .split(/\s+/)
@@ -146,82 +172,505 @@ export default class PanelEqualSpacingExtension extends Extension {
         return null;
     }
 
-    _getLabel(container, key) {
-        const indicator = this._findIndicator(container);
-        const button = getButton(container);
-        const accessibleName = indicator?.accessible_name || button?.accessible_name;
-        if (accessibleName)
-            return String(accessibleName);
-
-        if (key.startsWith('role:')) {
-            const role = key.slice('role:'.length);
-            return ROLE_LABELS[role] ?? prettify(role);
+    _hasIconActor(actor, depth = 0) {
+        if (!actor || depth > 6)
+            return false;
+        if (actor.icon_name || actor.gicon)
+            return true;
+        for (const child of actor.get_children?.() ?? []) {
+            if (child.visible && this._hasIconActor(child, depth + 1))
+                return true;
         }
-
-        if (key.startsWith('class:')) {
-            const classes = key.slice('class:'.length).split(' ');
-            if (classes.some(className => /weather/i.test(className)))
-                return 'Weather';
-            const meaningful = classes.filter(className => className !== 'panel-button');
-            return prettify(meaningful[0] ?? classes[0] ?? 'Indicator');
-        }
-
-        if (key.startsWith('name:'))
-            return prettify(key.slice('name:'.length));
-
-        return 'Indicator';
+        return false;
     }
 
-    _writeIndicatorList() {
-        if (!this._box || !this._settings)
-            return;
-
-        const entries = [];
-        for (const child of this._box.get_children()) {
+    _findIconName(actor, depth = 0) {
+        if (!actor || depth > 6)
+            return null;
+        if (actor.icon_name)
+            return String(actor.icon_name);
+        for (const child of actor.get_children?.() ?? []) {
             if (!child.visible)
                 continue;
-            const key = this._getKey(child);
-            if (!key)
-                continue;
-            entries.push({ key, label: this._getLabel(child, key) });
+            const found = this._findIconName(child, depth + 1);
+            if (found)
+                return found;
         }
-
-        const serialized = JSON.stringify(entries);
-        if (this._settings.get_string('indicator-list') !== serialized)
-            this._settings.set_string('indicator-list', serialized);
+        return null;
     }
 
-    _applySavedOrder() {
-        const saved = this._settings?.get_strv('indicator-order') ?? [];
-        if (!this._box || saved.length === 0)
-            return;
+    _iconFamily(iconName) {
+        const name = String(iconName);
+        if (name.startsWith('network-'))
+            return 'network';
+        if (name.startsWith('audio-volume-'))
+            return 'audio-volume';
+        if (name.startsWith('audio-input-'))
+            return 'audio-input';
+        if (name.startsWith('night-light'))
+            return 'night-light';
+        if (name.startsWith('display-brightness'))
+            return 'display-brightness';
+        if (name.startsWith('system-'))
+            return 'system';
+        if (name.startsWith('power-profile'))
+            return 'power-profile';
+        if (name.startsWith('dark-mode'))
+            return 'dark-mode';
+        if (name.startsWith('do-not-disturb'))
+            return 'do-not-disturb';
+        if (name.startsWith('camera'))
+            return 'camera';
+        if (name.startsWith('location'))
+            return 'location';
+        if (name.startsWith('thunderbolt'))
+            return 'thunderbolt';
+        if (name.startsWith('rfkill'))
+            return 'rfkill';
+        if (name.startsWith('touchpad'))
+            return 'auto-rotate';
+        return name.split('-').slice(0, 2).join('-');
+    }
 
+    _getNestedKey(child) {
+        const styleClasses = String(child.style_class ?? '')
+            .split(/\s+/)
+            .filter(className => className && className !== STYLE_CLASS &&
+                className !== 'panel-status-indicators-box' &&
+                className !== 'system-status-icon');
+        if (styleClasses.length > 0)
+            return `nested-class:${styleClasses.sort().join(' ')}`;
+
+        const iconName = this._findIconName(child);
+        if (iconName)
+            return `nested-icon:${this._iconFamily(iconName)}`;
+
+        const name = String(child.name ?? '').trim();
+        if (name)
+            return `nested-name:${name}`;
+
+        return null;
+    }
+
+    _findNestedBox(button) {
+        if (!button)
+            return null;
+        for (const child of button.get_children?.() ?? []) {
+            if (!hasClass(child, 'panel-status-indicators-box'))
+                continue;
+            const units = (child.get_children?.() ?? [])
+                .filter(unit => unit.visible && this._hasIconActor(unit));
+            if (units.length >= 2)
+                return child;
+        }
+        return null;
+    }
+
+    _readNestedOrderMap() {
+        try {
+            const parsed = JSON.parse(this._settings.get_string('nested-indicator-order'));
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                const result = {};
+                for (const [key, value] of Object.entries(parsed)) {
+                    if (Array.isArray(value))
+                        result[key] = value.filter(item => typeof item === 'string');
+                }
+                return result;
+            }
+        } catch {
+            // invalid value, start fresh
+        }
+        return {};
+    }
+
+    _isRtl(box) {
+        const direction = box.get_text_direction?.() ??
+            Clutter.get_default_text_direction();
+        return direction === Clutter.TextDirection.RTL;
+    }
+
+    _computeOrder(entries, saved) {
         const rank = new Map(saved.map((key, index) => [key, index]));
-        const children = [...this._box.get_children()];
-        const sorted = children
-            .map((child, index) => ({
-                child,
-                index,
-                rank: rank.get(this._getKey(child)) ?? Number.MAX_SAFE_INTEGER,
-            }))
-            .sort((a, b) => a.rank - b.rank || a.index - b.index);
+        const sorted = [...entries].sort((a, b) => {
+            const rankA = a.key && rank.has(a.key) ? rank.get(a.key) : Number.POSITIVE_INFINITY;
+            const rankB = b.key && rank.has(b.key) ? rank.get(b.key) : Number.POSITIVE_INFINITY;
+            if (rankA !== rankB)
+                return rankA - rankB;
+            return a.index - b.index;
+        });
 
+        const order = [...saved];
+        const known = new Set(order);
+        for (const entry of sorted) {
+            if (entry.key && !known.has(entry.key)) {
+                known.add(entry.key);
+                order.push(entry.key);
+            }
+        }
+        return {sorted, order};
+    }
+
+    _reorderBox(box, sortedEntries) {
         this._reordering = true;
         try {
-            sorted.forEach(({ child }, index) => {
-                if (this._box.get_children()[index] !== child)
-                    this._box.set_child_at_index(child, index);
+            sortedEntries.forEach(({child}, index) => {
+                if (box.get_children()[index] !== child)
+                    box.set_child_at_index(child, index);
             });
         } finally {
             this._reordering = false;
         }
     }
 
+    _applyTopOrder() {
+        const saved = this._settings.get_strv('indicator-order');
+        const entries = this._box.get_children().map((child, index) => ({
+            child,
+            index,
+            key: this._getKey(child),
+        }));
+        const result = this._computeOrder(entries, saved);
+        this._reorderBox(this._box, result.sorted);
+        if (!arraysEqual(result.order, saved))
+            this._settings.set_strv('indicator-order', result.order);
+    }
+
+    _applyNestedOrders() {
+        const mapping = this._readNestedOrderMap();
+        let changed = false;
+
+        for (const topChild of this._box.get_children()) {
+            const topKey = this._getKey(topChild);
+            if (!topKey)
+                continue;
+            const nestedBox = this._findNestedBox(getButton(topChild));
+            if (!nestedBox)
+                continue;
+
+            const saved = mapping[topKey] ?? [];
+            const entries = nestedBox.get_children().map((child, index) => ({
+                child,
+                index,
+                key: this._getNestedKey(child),
+            }));
+            const result = this._computeOrder(entries, saved);
+            this._reorderBox(nestedBox, result.sorted);
+            if (!arraysEqual(result.order, saved)) {
+                mapping[topKey] = result.order;
+                changed = true;
+            }
+        }
+
+        if (changed)
+            this._settings.set_string('nested-indicator-order', JSON.stringify(mapping));
+    }
+
+    _applyAllOrders() {
+        if (!this._box || !this._settings || this._applyingOrder)
+            return;
+        this._applyingOrder = true;
+        try {
+            this._applyTopOrder();
+            this._applyNestedOrders();
+        } finally {
+            this._applyingOrder = false;
+        }
+    }
+
+    _saveTopOrder() {
+        if (!this._box || !this._settings)
+            return;
+        const current = this._box.get_children()
+            .map(child => this._getKey(child))
+            .filter(key => key !== null);
+        const old = this._settings.get_strv('indicator-order');
+        const order = [...new Set([
+            ...current,
+            ...old.filter(key => !current.includes(key)),
+        ])];
+        if (!arraysEqual(order, old))
+            this._settings.set_strv('indicator-order', order);
+    }
+
+    _saveNestedOrder(topContainer, nestedBox) {
+        if (!topContainer || !nestedBox || !this._settings)
+            return;
+        const topKey = this._getKey(topContainer);
+        if (!topKey)
+            return;
+        const mapping = this._readNestedOrderMap();
+        const old = mapping[topKey] ?? [];
+        const current = nestedBox.get_children()
+            .map(child => this._getNestedKey(child))
+            .filter(key => key !== null);
+        const order = [...new Set([
+            ...current,
+            ...old.filter(key => !current.includes(key)),
+        ])];
+        if (!arraysEqual(order, old)) {
+            mapping[topKey] = order;
+            this._settings.set_string('nested-indicator-order', JSON.stringify(mapping));
+        }
+    }
+
+    _findTopChild(source) {
+        let actor = source;
+        while (actor && actor.get_parent?.() !== this._box)
+            actor = actor.get_parent?.();
+        return actor && actor.get_parent?.() === this._box ? actor : null;
+    }
+
+    _findChildOf(source, box) {
+        let actor = source;
+        while (actor && actor.get_parent?.() !== box)
+            actor = actor.get_parent?.();
+        return actor && actor.get_parent?.() === box ? actor : null;
+    }
+
+    _findReorderTarget(source) {
+        if (!this._box || !source)
+            return null;
+
+        const topContainer = this._findTopChild(source);
+        if (!topContainer)
+            return null;
+
+        const indicator = this._findIndicator(topContainer);
+        if (!indicator)
+            return null;
+
+        const button = getButton(topContainer);
+        const nestedBox = this._findNestedBox(button);
+        if (nestedBox && nestedBox.contains(source)) {
+            const child = this._findChildOf(source, nestedBox);
+            if (child && child.visible && this._hasIconActor(child)) {
+                return {
+                    box: nestedBox,
+                    child,
+                    topContainer,
+                    indicator,
+                    nested: true,
+                };
+            }
+        }
+
+        return {
+            box: this._box,
+            child: topContainer,
+            topContainer,
+            indicator,
+            nested: false,
+        };
+    }
+
+    _onStageEvent(event) {
+        const type = event.type();
+
+        if (type === Clutter.EventType.BUTTON_PRESS) {
+            if (event.get_button() !== Clutter.BUTTON_PRIMARY || this._drag)
+                return Clutter.EVENT_PROPAGATE;
+
+            const [x, y] = event.get_coords();
+            let source = event.get_source?.();
+            if (!source) {
+                source = global.stage.get_actor_at_pos(
+                    Clutter.PickMode.REACTIVE, x, y);
+            }
+            const target = this._findReorderTarget(source);
+            if (!target)
+                return Clutter.EVENT_PROPAGATE;
+
+            this._press = {
+                ...target,
+                startX: x,
+                startY: y,
+                originalIndex: target.box.get_children().indexOf(target.child),
+            };
+            // Stop the press before it reaches the panel button so the
+            // indicator menu does not open and grab the pointer mid-drag.
+            return Clutter.EVENT_STOP;
+        }
+
+        if (type === Clutter.EventType.MOTION) {
+            if (this._drag) {
+                this._updateDrag(event);
+                return Clutter.EVENT_STOP;
+            }
+
+            if (!this._press)
+                return Clutter.EVENT_PROPAGATE;
+
+            const [x, y] = event.get_coords();
+            if (Math.abs(x - this._press.startX) >= DRAG_THRESHOLD ||
+                Math.abs(y - this._press.startY) >= DRAG_THRESHOLD) {
+                this._startDrag(this._press);
+                this._updateDrag(event);
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        }
+
+        if (type === Clutter.EventType.BUTTON_RELEASE) {
+            if (this._drag) {
+                this._endDrag(event, true);
+                return Clutter.EVENT_STOP;
+            }
+            if (this._press) {
+                const press = this._press;
+                this._press = null;
+                this._toggleIndicator(press.indicator);
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        }
+
+        if (type === Clutter.EventType.KEY_PRESS && this._drag &&
+            event.get_key_symbol() === Clutter.KEY_Escape) {
+            this._endDrag(event, false);
+            return Clutter.EVENT_STOP;
+        }
+
+        return Clutter.EVENT_PROPAGATE;
+    }
+
+    _toggleIndicator(indicator) {
+        try {
+            if (indicator?.mapped && indicator?.reactive && indicator.menu?.toggle)
+                indicator.menu.toggle();
+        } catch {
+            // indicator was destroyed
+        }
+    }
+
+    _startDrag(press) {
+        const {box, child, originalIndex, startX, startY} = press;
+        if (!child || child.get_parent?.() !== box) {
+            this._press = null;
+            return;
+        }
+
+        const menu = Main.panel.menuManager?.activeMenu;
+        if (menu)
+            menu.close({animate: false});
+
+        const [childX, childY] = child.get_transformed_position();
+        const clone = new Clutter.Clone({source: child});
+        clone.reactive = false;
+        Main.uiGroup.add_child(clone);
+        Main.uiGroup.set_child_above_sibling(clone, null);
+        clone.set_position(childX, childY);
+
+        this._drag = {
+            ...press,
+            originalIndex,
+            offsetX: startX - childX,
+            offsetY: startY - childY,
+            baseY: childY,
+            savedOpacity: child.opacity,
+            clone,
+        };
+        child.opacity = 140;
+        this._press = null;
+    }
+
+    _updateDrag(event) {
+        const drag = this._drag;
+        if (!drag)
+            return;
+
+        const [x] = event.get_coords();
+        drag.clone.set_position(x - drag.offsetX, drag.baseY);
+
+        const target = this._targetIndex(drag.box, x, drag.child);
+        const current = drag.box.get_children().indexOf(drag.child);
+        if (target !== current) {
+            this._reordering = true;
+            try {
+                drag.box.set_child_at_index(drag.child, target);
+            } finally {
+                this._reordering = false;
+            }
+        }
+    }
+
+    _targetIndex(box, pointerX, source) {
+        const others = box.get_children().filter(child => child !== source);
+        const rtl = this._isRtl(box);
+
+        for (let i = 0; i < others.length; i++) {
+            const child = others[i];
+            if (!child.visible)
+                continue;
+            const [x] = child.get_transformed_position();
+            const center = x + child.width / 2;
+            const before = rtl ? center <= pointerX : center > pointerX;
+            if (before)
+                return i;
+        }
+        return others.length;
+    }
+
+    _endDrag(event, accept) {
+        const drag = this._drag;
+        if (!drag)
+            return;
+
+        let keep = accept;
+        if (keep && event) {
+            const [x, y] = event.get_coords();
+            const [panelX, panelY] = Main.panel.get_transformed_position();
+            keep = x >= panelX && x <= panelX + Main.panel.width &&
+                y >= panelY - 40 && y <= panelY + Main.panel.height + 40;
+        }
+
+        if (!drag.child || drag.child.get_parent?.() !== drag.box)
+            drag.child = null;
+
+        if (!keep && drag.child) {
+            this._reordering = true;
+            try {
+                drag.box.set_child_at_index(drag.child, drag.originalIndex);
+            } catch {
+                // child already destroyed
+            } finally {
+                this._reordering = false;
+            }
+        }
+
+        drag.clone?.destroy();
+        if (drag.child) {
+            try {
+                drag.child.opacity = drag.savedOpacity;
+            } catch {
+                // child already destroyed
+            }
+        }
+
+        this._drag = null;
+
+        if (keep && drag.child) {
+            if (drag.nested)
+                this._saveNestedOrder(drag.topContainer, drag.box);
+            else
+                this._saveTopOrder();
+        }
+    }
+
     _setStyle(actor, style) {
         if (!actor || typeof actor.set_style !== 'function')
             return;
-        if (!this._savedStyles.has(actor))
-            this._savedStyles.set(actor, actor.get_style?.() ?? null);
+
+        let entry = this._savedStyles.get(actor);
+        if (!entry) {
+            const destroyId = actor.connect('destroy', () => {
+                this._savedStyles?.delete(actor);
+            });
+            entry = {
+                style: actor.get_style?.() ?? null,
+                destroyId,
+            };
+            this._savedStyles.set(actor, entry);
+        }
         actor.set_style(style);
     }
 
@@ -245,10 +694,15 @@ export default class PanelEqualSpacingExtension extends Extension {
         if (hasClass(actor, 'panel-status-indicators-box')) {
             this._setStyle(actor, `spacing: ${this._innerSpacing}px;`);
             if (!this._watchedBoxes.has(actor)) {
-                const id = actor.connect('child-added', (_box, child) => {
+                const childAddedId = actor.connect('child-added', (_box, child) => {
                     this._styleSubtree(child);
+                    if (!this._reordering)
+                        this._applyAllOrders();
                 });
-                this._watchedBoxes.set(actor, id);
+                const destroyId = actor.connect('destroy', () => {
+                    this._watchedBoxes?.delete(actor);
+                });
+                this._watchedBoxes.set(actor, {childAddedId, destroyId});
             }
         }
 
@@ -273,6 +727,20 @@ export default class PanelEqualSpacingExtension extends Extension {
     }
 
     disable() {
+        if (this._stageCapturedId) {
+            global.stage.disconnect(this._stageCapturedId);
+            this._stageCapturedId = 0;
+        }
+
+        if (this._drag)
+            this._endDrag(null, false);
+        this._press = null;
+
+        if (this._nestedOrderChangedId) {
+            this._settings.disconnect(this._nestedOrderChangedId);
+            this._nestedOrderChangedId = 0;
+        }
+
         if (this._orderChangedId) {
             this._settings.disconnect(this._orderChangedId);
             this._orderChangedId = 0;
@@ -283,9 +751,14 @@ export default class PanelEqualSpacingExtension extends Extension {
             this._settingsChangedId = 0;
         }
 
-        for (const [actor, id] of this._watchedBoxes ?? []) {
+        for (const [actor, entry] of this._watchedBoxes ?? []) {
             try {
-                actor.disconnect(id);
+                actor.disconnect(entry.childAddedId);
+            } catch {
+                // actor already destroyed
+            }
+            try {
+                actor.disconnect(entry.destroyId);
             } catch {
                 // actor already destroyed
             }
@@ -297,18 +770,19 @@ export default class PanelEqualSpacingExtension extends Extension {
                 this._box.disconnect(this._childAddedId);
                 this._childAddedId = 0;
             }
-            if (this._childRemovedId) {
-                this._box.disconnect(this._childRemovedId);
-                this._childRemovedId = 0;
-            }
             for (const child of this._box.get_children())
                 removeClass(getButton(child));
             this._box = null;
         }
 
-        for (const [actor, style] of this._savedStyles ?? []) {
+        for (const [actor, entry] of this._savedStyles ?? []) {
             try {
-                actor.set_style(style);
+                actor.disconnect(entry.destroyId);
+            } catch {
+                // actor already destroyed
+            }
+            try {
+                actor.set_style(entry.style);
             } catch {
                 // actor already destroyed
             }
