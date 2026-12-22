@@ -98,11 +98,11 @@ export default class PanelEqualSpacingExtension extends Extension {
         if (role)
             return `role:${role}`;
 
-        const styleClass = String(container.style_class ?? '').trim();
-        if (styleClass) {
-            const normalized = styleClass.split(/\s+/).sort().join(' ');
-            return `class:${normalized}`;
-        }
+        const styleClasses = String(container.style_class ?? '')
+            .split(/\s+/)
+            .filter(className => className && className !== STYLE_CLASS);
+        if (styleClasses.length > 0)
+            return `class:${styleClasses.sort().join(' ')}`;
 
         const name = String(container.name ?? '').trim();
         if (name)
@@ -168,11 +168,16 @@ export default class PanelEqualSpacingExtension extends Extension {
             if (event.get_button() !== Clutter.BUTTON_PRIMARY || this._drag)
                 return Clutter.EVENT_PROPAGATE;
 
-            const child = this._findChildForSource(event.get_source?.());
+            const [x, y] = event.get_coords();
+            let child = this._findChildForSource(event.get_source?.());
+            if (!child) {
+                const actor = global.stage.get_actor_at_pos(
+                    Clutter.PickMode.REACTIVE, x, y);
+                child = this._findChildForSource(actor);
+            }
             if (!child)
                 return Clutter.EVENT_PROPAGATE;
 
-            const [x, y] = event.get_coords();
             this._press = {
                 child,
                 startX: x,
@@ -220,6 +225,10 @@ export default class PanelEqualSpacingExtension extends Extension {
 
     _startDrag(press) {
         const { child, originalIndex, startX, startY } = press;
+        if (!child || child.get_parent?.() !== this._box) {
+            this._press = null;
+            return;
+        }
 
         const menu = Main.panel.menuManager?.activeMenu;
         if (menu)
