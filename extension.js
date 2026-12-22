@@ -56,12 +56,14 @@ export default class PanelEqualSpacingExtension extends Extension {
         this._settings = this.getSettings(SCHEMA_ID);
         this._savedStyles = new Map();
         this._watchedBoxes = new Map();
+        this._watchedNames = new Map();
         this._buttonStyle = '';
         this._innerSpacing = 0;
         this._padding = 0;
         this._reordering = false;
         this._applyingOrder = false;
         this._orderRefreshId = 0;
+        this._nullKeyRetries = 0;
         this._press = null;
         this._drag = null;
 
@@ -71,6 +73,7 @@ export default class PanelEqualSpacingExtension extends Extension {
             for (const child of box.get_children()) {
                 addClass(getButton(child));
                 this._styleSubtree(child);
+                this._watchIndicatorName(child);
             }
             this._applyAllOrders();
 
@@ -78,6 +81,7 @@ export default class PanelEqualSpacingExtension extends Extension {
                 addClass(getButton(child));
                 this._applyButton(getButton(child));
                 this._styleSubtree(child);
+                this._watchIndicatorName(child);
                 if (!this._reordering)
                     this._applyAllOrders();
                 // AppIndicator icons may not have their stable id/name yet
@@ -111,6 +115,23 @@ export default class PanelEqualSpacingExtension extends Extension {
                 return indicator;
         }
         return null;
+    }
+
+    _watchIndicatorName(container) {
+        const indicator = this._findIndicator(container);
+        if (!indicator || this._watchedNames.has(indicator))
+            return;
+        try {
+            const notifyId = indicator.connect('notify::accessible-name', () => {
+                this._scheduleOrderRefresh(60);
+            });
+            const destroyId = indicator.connect('destroy', () => {
+                this._watchedNames?.delete(indicator);
+            });
+            this._watchedNames.set(indicator, {notifyId, destroyId});
+        } catch {
+            // indicator already destroyed
+        }
     }
 
     _findRole(container) {
@@ -330,6 +351,18 @@ export default class PanelEqualSpacingExtension extends Extension {
             index,
             key: this._getKey(child),
         }));
+
+        // An AppIndicator may be added before its stable id/name is available.
+        // Wait briefly for it so a returning icon does not jump to the left
+        // and then back to its saved position.
+        if (entries.some(entry => entry.key === null) && this._nullKeyRetries < 20) {
+            this._nullKeyRetries++;
+            this._scheduleOrderRefresh(200);
+            return;
+        }
+        if (!entries.some(entry => entry.key === null))
+            this._nullKeyRetries = 0;
+
         const result = this._computeOrder(entries, saved);
         this._reorderBox(this._box, result.sorted);
         if (!arraysEqual(result.order, saved))
@@ -388,6 +421,47 @@ export default class PanelEqualSpacingExtension extends Extension {
         });
     }
 
+    _mergeSavedOrder(newCurrent, oldOrder) {
+        const currentSet = new Set(newCurrent);
+        const prefix = [];
+        const after = new Map();
+        let anchor = null;
+
+        for (const key of oldOrder) {
+            if (currentSet.has(key)) {
+                anchor = key;
+                if (!after.has(anchor))
+                    after.set(anchor, []);
+            } else if (anchor === null) {
+                prefix.push(key);
+            } else {
+                after.get(anchor).push(key);
+            }
+        }
+
+        const result = [...prefix];
+        const seen = new Set(result);
+        for (const key of newCurrent) {
+            if (seen.has(key))
+                continue;
+            seen.add(key);
+            result.push(key);
+            for (const missing of after.get(key) ?? []) {
+                if (!seen.has(missing)) {
+                    seen.add(missing);
+                    result.push(missing);
+                }
+            }
+        }
+        for (const key of oldOrder) {
+            if (!seen.has(key)) {
+                seen.add(key);
+                result.push(key);
+            }
+        }
+        return result;
+    }
+
     _saveTopOrder() {
         if (!this._box || !this._settings)
             return;
@@ -395,10 +469,7 @@ export default class PanelEqualSpacingExtension extends Extension {
             .map(child => this._getKey(child))
             .filter(key => key !== null);
         const old = this._settings.get_strv('indicator-order');
-        const order = [...new Set([
-            ...current,
-            ...old.filter(key => !current.includes(key)),
-        ])];
+        const order = this._mergeSavedOrder([...new Set(current)], old);
         if (!arraysEqual(order, old))
             this._settings.set_strv('indicator-order', order);
     }
@@ -414,10 +485,7 @@ export default class PanelEqualSpacingExtension extends Extension {
         const current = nestedBox.get_children()
             .map(child => this._getNestedKey(child))
             .filter(key => key !== null);
-        const order = [...new Set([
-            ...current,
-            ...old.filter(key => !current.includes(key)),
-        ])];
+        const order = this._mergeSavedOrder([...new Set(current)], old);
         if (!arraysEqual(order, old)) {
             mapping[topKey] = order;
             this._settings.set_string('nested-indicator-order', JSON.stringify(mapping));
@@ -738,6 +806,9 @@ export default class PanelEqualSpacingExtension extends Extension {
     }
 
     disable() {
+        if (this._box && this._settings)
+            this._applyAllOrders();
+
         if (this._orderRefreshId) {
             GLib.source_remove(this._orderRefreshId);
             this._orderRefreshId = 0;
@@ -766,6 +837,20 @@ export default class PanelEqualSpacingExtension extends Extension {
             this._settings.disconnect(this._settingsChangedId);
             this._settingsChangedId = 0;
         }
+
+        for (const [actor, entry] of this._watchedNames ?? []) {
+            try {
+                actor.disconnect(entry.notifyId);
+            } catch {
+                // actor already destroyed
+            }
+            try {
+                actor.disconnect(entry.destroyId);
+            } catch {
+                // actor already destroyed
+            }
+        }
+        this._watchedNames?.clear();
 
         for (const [actor, entry] of this._watchedBoxes ?? []) {
             try {
