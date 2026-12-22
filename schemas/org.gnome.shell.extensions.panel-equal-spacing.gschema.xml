@@ -8,5 +8,10 @@
       <summary>Spacing between top bar icons</summary>
       <description>Center-to-center distance in pixels between the indicator icons on the right side of the top bar.</description>
     </key>
+    <key name="indicator-order" type="as">
+      <default>[]</default>
+      <summary>Saved indicator order</summary>
+      <description>Saved left-to-right order of the indicators on the right side of the top bar, identified by status area role or style class.</description>
+    </key>
   </schema>
 </schemalist>
